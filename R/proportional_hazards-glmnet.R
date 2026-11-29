@@ -46,13 +46,25 @@ coxnet_train <- function(
 
   formula_without_strata <- remove_strata(formula, data, call = call)
 
-  data_obj <- parsnip::.convert_form_to_xy_fit(
-    formula = formula_without_strata,
-    data = data,
-    composition = "matrix",
-    indicators = indicators,
-    remove_intercept = remove_intercept
-  )
+  if (is.null(weights)) {
+    data_obj <- parsnip::.convert_form_to_xy_fit(
+      formula = formula_without_strata,
+      data = data,
+      composition = "matrix",
+      indicators = indicators,
+      remove_intercept = remove_intercept
+    )
+  } else {
+    data_obj <- parsnip::.convert_form_to_xy_fit(
+      formula = formula_without_strata,
+      data = data,
+      weights = !!weights,
+      composition = "matrix",
+      indicators = indicators,
+      remove_intercept = remove_intercept
+    )
+    weights <- data_obj$weights
+  }
 
   if (has_strata(formula, data)) {
     check_strata_nterms(formula, data, call = call)
@@ -529,14 +541,16 @@ survival_time_coxnet <- function(
     new_strata <- new_strata[-missings_in_new_data]
   }
 
+  training_data <- coxnet_training_data(object)
+
   y <- survival::survfit(
     engine_fit,
     newx = new_x,
     newstrata = new_strata,
     s = penalty,
-    x = object$training_data$x,
-    y = object$training_data$y,
-    weights = object$preproc$coxnet$weights,
+    x = training_data$x,
+    y = training_data$y,
+    weights = training_data$weights,
     na.action = stats::na.exclude,
     ...
   )
@@ -593,6 +607,22 @@ get_missings_coxnet <- function(new_x, new_strata) {
     return(NULL)
   }
   which(missings_logical)
+}
+
+# `survival::coxph.fit()` (called inside `glmnet:::survfit.coxnet()`) requires
+# strictly positive weights, whereas `glmnet::glmnet()` accepts zero weights.
+# Drop zero-weight rows when computing the baseline hazard.
+coxnet_training_data <- function(object) {
+  x <- object$training_data$x
+  y <- object$training_data$y
+  weights <- object$preproc$coxnet$weights
+  if (!is.null(weights) && any(weights == 0)) {
+    keep <- weights > 0
+    x <- x[keep, , drop = FALSE]
+    y <- y[keep]
+    weights <- weights[keep]
+  }
+  list(x = x, y = y, weights = weights)
 }
 
 # prediction: survival ----------------------------------------------------
@@ -687,14 +717,16 @@ survival_prob_coxnet <- function(
     new_strata <- new_strata[-missings_in_new_data]
   }
 
+  training_data <- coxnet_training_data(object)
+
   y <- survival::survfit(
     engine_fit,
     newx = new_x,
     newstrata = new_strata,
     s = penalty,
-    x = object$training_data$x,
-    y = object$training_data$y,
-    weights = object$preproc$coxnet$weights,
+    x = training_data$x,
+    y = training_data$y,
+    weights = training_data$weights,
     na.action = na.exclude,
     ...
   )
