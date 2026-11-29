@@ -2068,3 +2068,126 @@ test_that("can handle case weights", {
     predict(unwt_fit, dat$full, type = "raw")
   )
 })
+
+test_that("case weights are preserved for survival and time predictions", {
+  lung2 <- lung[-14, ]
+  w_num <- ifelse(lung2$status == 2, 10, 1)
+  w_imp <- hardhat::importance_weights(w_num)
+  eval_time <- c(100, 300, 500)
+
+  lung_x <- as.matrix(lung2[, c("age", "sex", "ph.ecog")])
+  lung_y <- Surv(lung2$time, lung2$status)
+  exp_fit <- glmnet::glmnet(
+    lung_x,
+    lung_y,
+    family = "cox",
+    weights = w_num,
+    cox.ties = "efron"
+  )
+  exp_sf <- survfit(
+    exp_fit,
+    newx = lung_x[1:3, ],
+    s = 0.1,
+    x = lung_x,
+    y = lung_y,
+    weights = w_num
+  )
+  exp_surv <- summary(exp_sf, times = eval_time, extend = TRUE)$surv
+  exp_time <- unname(summary(exp_sf)$table[, "rmean"])
+
+  wt_fit <- proportional_hazards(penalty = 0.1) |>
+    set_engine("glmnet", cox.ties = "efron") |>
+    fit(
+      Surv(time, status) ~ age + sex + ph.ecog,
+      data = lung2,
+      case_weights = w_imp
+    )
+
+  expect_equal(wt_fit$preproc$coxnet$weights, w_num)
+
+  f_surv <- predict(
+    wt_fit,
+    lung2[1:3, ],
+    type = "survival",
+    eval_time = eval_time
+  )
+  for (i in 1:3) {
+    expect_equal(f_surv$.pred[[i]]$.pred_survival, exp_surv[, i])
+  }
+
+  f_time <- predict(wt_fit, lung2[1:3, ], type = "time")
+  expect_equal(f_time$.pred_time, exp_time)
+
+  # zero weights match fitting on the non-zero-weight subset
+  dat <- make_cens_wts()
+  spec <- proportional_hazards(penalty = 0.1) |>
+    set_engine("glmnet", cox.ties = "efron")
+  wt_zero_fit <- fit(
+    spec,
+    Surv(time, event) ~ .,
+    data = dat$full,
+    case_weights = dat$wts
+  )
+  sub_fit <- fit(spec, Surv(time, event) ~ ., data = dat$subset)
+  expect_equal(
+    predict(
+      wt_zero_fit,
+      dat$full[1:3, ],
+      type = "survival",
+      eval_time = c(100, 300)
+    ),
+    predict(
+      sub_fit,
+      dat$full[1:3, ],
+      type = "survival",
+      eval_time = c(100, 300)
+    )
+  )
+  expect_equal(
+    predict(wt_zero_fit, dat$full[1:3, ], type = "time"),
+    predict(sub_fit, dat$full[1:3, ], type = "time")
+  )
+})
+
+test_that("case weights align with omitted rows when training data has NAs", {
+  w_all <- ifelse(lung$status == 2, 10, 1)
+  w_imp <- hardhat::importance_weights(w_all)
+
+  spec <- proportional_hazards(penalty = 0.1) |>
+    set_engine("glmnet", cox.ties = "efron")
+
+  wt_fit_na <- fit(
+    spec,
+    Surv(time, status) ~ age + sex + ph.ecog,
+    data = lung,
+    case_weights = w_imp
+  )
+  wt_fit_clean <- fit(
+    spec,
+    Surv(time, status) ~ age + sex + ph.ecog,
+    data = lung[-14, ],
+    case_weights = hardhat::importance_weights(w_all[-14])
+  )
+
+  expect_equal(wt_fit_na$preproc$coxnet$weights, w_all[-14])
+  expect_equal(
+    predict(wt_fit_na, lung[1:3, ], type = "survival", eval_time = c(100, 300)),
+    predict(
+      wt_fit_clean,
+      lung[1:3, ],
+      type = "survival",
+      eval_time = c(100, 300)
+    )
+  )
+
+  # A column literally named `weights` in `data` should not shadow case weights
+  lung_with_weights_col <- lung
+  lung_with_weights_col$weights <- rep(999, nrow(lung))
+  wt_fit_col <- fit(
+    spec,
+    Surv(time, status) ~ age + sex + ph.ecog,
+    data = lung_with_weights_col,
+    case_weights = w_imp
+  )
+  expect_equal(wt_fit_col$preproc$coxnet$weights, w_all[-14])
+})
